@@ -112,6 +112,27 @@ rc=$?
 check "exit code is non-zero" [ "$rc" -eq 1 ]
 
 # ---------------------------------------------------------------------------
+new_case error-is-visible 40
+touch "$FAKE_DIR/fail_sdr"
+start MAX_CONSECUTIVE_FAILURES=2
+check "exits after failures" wait_for 5 gone
+wait "$PID"
+check "ipmitool's error message is logged" grep -q "ipmitool: Error: Unable to establish IPMI v2" "$FAKE_DIR/out"
+
+new_case missing-sensor 40
+start TEMP_SENSOR_ID=99h MAX_CONSECUTIVE_FAILURES=2
+check "exits when the sensor does not exist" wait_for 5 gone
+wait "$PID"
+check "says which sensor was not found" grep -q "sensor 99h not found" "$FAKE_DIR/out"
+
+# ---------------------------------------------------------------------------
+new_case password-of-20-bytes-is-accepted 40
+start IDRAC_PASSWORD=12345678901234567890
+sleep 1
+check "controller keeps running with a 20 byte password" alive
+stop
+
+# ---------------------------------------------------------------------------
 new_case monitoring-only 40
 start MONITORING_ONLY=true
 sleep 1
@@ -142,6 +163,7 @@ run_cfg() { env -i PATH="$PATH" FAKE_DIR="$WORK" "$@" "$SCRIPT" >/dev/null 2>&1;
 check "missing host is a config error" [ "$(run_cfg IDRAC_USER=u IDRAC_PASSWORD=p)" -eq 2 ]
 check "low >= high is a config error" [ "$(run_cfg IDRAC_HOST=h IDRAC_USER=u IDRAC_PASSWORD=p TEMP_LOW=50 TEMP_HIGH=50)" -eq 2 ]
 check "fan below 10% is a config error" [ "$(run_cfg IDRAC_HOST=h IDRAC_USER=u IDRAC_PASSWORD=p FAN_PERCENT=5)" -eq 2 ]
+check "password over 20 bytes is a config error" [ "$(run_cfg IDRAC_HOST=h IDRAC_USER=u IDRAC_PASSWORD=123456789012345678901)" -eq 2 ]
 check "bad monitoring flag is a config error" [ "$(run_cfg IDRAC_HOST=h IDRAC_USER=u IDRAC_PASSWORD=p MONITORING_ONLY=yes)" -eq 2 ]
 
 echo

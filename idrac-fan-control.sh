@@ -34,6 +34,7 @@ MAX_CONSECUTIVE_FAILURES="${MAX_CONSECUTIVE_FAILURES:-5}"
 MONITORING_ONLY="${MONITORING_ONLY:-false}"
 HEARTBEAT_LOOPS="${HEARTBEAT_LOOPS:-10}"
 HEALTH_FILE="${HEALTH_FILE:-/tmp/idrac-fan-control.healthy}"
+ERR_FILE="${ERR_FILE:-${HEALTH_FILE}.err}"
 HEALTH_MAX_AGE_SEC="${HEALTH_MAX_AGE_SEC:-$((3 * ${INTERVAL_SEC%.*} + 40))}"
 
 MODE=unknown # unknown | dynamic | manual
@@ -70,6 +71,7 @@ fi
 [ -n "$IDRAC_HOST" ] || die_config "IDRAC_HOST is required"
 [ -n "$IDRAC_USER" ] || die_config "IDRAC_USER is required"
 [ -n "$IDRAC_PASSWORD" ] || die_config "IDRAC_PASSWORD is required"
+[ "$(printf %s "$IDRAC_PASSWORD" | wc -c | tr -d ' ')" -le 20 ] || die_config "IDRAC_PASSWORD is longer than 20 bytes, which IPMI-over-LAN does not support (check the secret holds only the password)"
 is_uint "$TEMP_HIGH" || die_config "TEMP_HIGH must be a whole number"
 is_uint "$TEMP_LOW" || die_config "TEMP_LOW must be a whole number"
 [ "$TEMP_LOW" -lt "$TEMP_HIGH" ] || die_config "TEMP_LOW must be lower than TEMP_HIGH"
@@ -95,13 +97,28 @@ ipmi() {
   fi
 }
 
+# Log the first line of ipmitool's last error output (to stderr: read_temp
+# runs inside $(...), where stdout is captured as the value). The message never
+# contains the password, but it is masked anyway.
+note_error() {
+  local line
+  line=$(head -n 1 "$ERR_FILE" 2>/dev/null | cut -c1-200)
+  line=${line//"$IDRAC_PASSWORD"/***}
+  if [ -n "$line" ]; then
+    log "ipmitool: $line" >&2
+  fi
+}
+
 # Send a raw IPMI command, unless in monitoring-only mode.
 raw() {
   if [ "$MONITORING_ONLY" = "true" ]; then
     log "monitoring-only: would send raw $*"
     return 0
   fi
-  ipmi raw "$@" >/dev/null 2>&1
+  ipmi raw "$@" >/dev/null 2>"$ERR_FILE" || {
+    note_error
+    return 1
+  }
 }
 
 set_dynamic() { raw 0x30 0x30 0x01 0x01 && MODE=dynamic; }
@@ -115,7 +132,10 @@ set_speed() {
 # Print the temperature (whole degrees C) of sensor TEMP_SENSOR_ID.
 read_temp() {
   local out
-  out=$(ipmi sdr type temperature 2>/dev/null) || return 1
+  out=$(ipmi sdr type temperature 2>"$ERR_FILE") || {
+    note_error
+    return 1
+  }
   printf '%s\n' "$out" | awk -F'|' -v id="$TEMP_SENSOR_ID" '
     {
       gsub(/^[ \t]+|[ \t]+$/, "", $2)
@@ -124,7 +144,10 @@ read_temp() {
         if (a[1] ~ /^[0-9]+$/) { print a[1]; found = 1; exit }
       }
     }
-    END { exit found ? 0 : 1 }'
+    END { exit found ? 0 : 1 }' || {
+    log "ipmitool: sensor $TEMP_SENSOR_ID not found or has no reading in 'sdr type temperature' output" >&2
+    return 1
+  }
 }
 
 # Interruptible sleep: `wait` returns as soon as a trapped signal arrives,

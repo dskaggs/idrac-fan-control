@@ -22,7 +22,10 @@ done
 
 case "$cmd" in
   sdr)
-    [ -e "$FAKE_DIR/fail_sdr" ] && exit 1
+    if [ -e "$FAKE_DIR/fail_sdr" ]; then
+      echo "Error: Unable to establish IPMI v2 / RMCP+ session" >&2
+      exit 1
+    fi
     temp=$(cat "$FAKE_DIR/temp" 2>/dev/null || echo 40)
     cat <<EOF
 Inlet Temp       | 04h | ok  |  7.1 | 22 degrees C
