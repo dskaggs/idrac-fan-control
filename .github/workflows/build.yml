@@ -35,6 +35,8 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
           # Tagged releases get 1.2.3 and 1.2; every push also gets sha-<short>.
           # There is deliberately no "latest" tag.
           tags: |

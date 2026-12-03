@@ -130,7 +130,7 @@ bash tests/run.sh   # uses a fake ipmitool, no hardware needed
 shellcheck idrac-fan-control.sh tests/run.sh tests/fake-ipmitool
 ```
 
-CI runs ShellCheck and the tests on every push and pull request, and builds and pushes the image on pushes to `main` and on `v*` tags. Image tags are `X.Y.Z`, `X.Y` (for tagged releases) and `sha-<commit>`. There is no `latest` tag; pin a version.
+CI runs ShellCheck and the tests on every push and pull request, and builds and pushes the image on pushes to `main` and on `v*` tags. Image tags are `X.Y.Z`, `X.Y` (for tagged releases) and `sha-<commit>`. Releases are not tagged `latest`; pin a version. (`v0.1.0` was published with a stray `latest` tag by mistake. Use `0.1.1` or later.)
 
 ## Disclaimer
 
