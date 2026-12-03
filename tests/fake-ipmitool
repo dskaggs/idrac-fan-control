@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Fake ipmitool for tests. Behaviour is controlled by files in $FAKE_DIR:
+#   temp      current exhaust temperature to report (default 40)
+#   fail_sdr  if present, "sdr" fails (simulates an unreachable iDRAC)
+#   fail_raw  if present, "raw" fails
+# Every "raw" command is appended to $FAKE_DIR/log as its arguments.
+
+: "${FAKE_DIR:?FAKE_DIR must be set}"
+
+# Record the full command line so tests can check what was (not) passed.
+echo "$*" >>"$FAKE_DIR/argv"
+
+cmd=""
+for arg in "$@"; do
+  case "$arg" in
+    sdr | raw)
+      cmd="$arg"
+      break
+      ;;
+  esac
+done
+
+case "$cmd" in
+  sdr)
+    [ -e "$FAKE_DIR/fail_sdr" ] && exit 1
+    temp=$(cat "$FAKE_DIR/temp" 2>/dev/null || echo 40)
+    cat <<EOF
+Inlet Temp       | 04h | ok  |  7.1 | 22 degrees C
+Exhaust Temp     | 01h | ok  |  7.1 | ${temp} degrees C
+Temp             | 0Eh | ok  |  3.1 | 52 degrees C
+Temp             | 0Fh | ok  |  3.2 | 47 degrees C
+EOF
+    ;;
+  raw)
+    [ -e "$FAKE_DIR/fail_raw" ] && exit 1
+    # Everything after the word "raw" is the command bytes.
+    seen=0
+    out=""
+    for arg in "$@"; do
+      if [ "$seen" = 1 ]; then out="$out $arg"; fi
+      [ "$arg" = raw ] && seen=1
+    done
+    echo "${out# }" >>"$FAKE_DIR/log"
+    ;;
+  *)
+    echo "fake ipmitool: unsupported command: $*" >&2
+    exit 1
+    ;;
+esac
