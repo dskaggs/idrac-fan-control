@@ -22,6 +22,16 @@ done
 
 case "$cmd" in
   sdr)
+    # "sdr dump <file>": write a dummy cache file
+    prev=""
+    for arg in "$@"; do
+      if [ "$prev" = dump ]; then
+        [ -e "$FAKE_DIR/fail_dump" ] && exit 1
+        echo "fake sdr cache" >"$arg"
+        exit 0
+      fi
+      prev=$arg
+    done
     if [ -e "$FAKE_DIR/fail_sdr" ]; then
       echo "Error: Unable to establish IPMI v2 / RMCP+ session" >&2
       exit 1

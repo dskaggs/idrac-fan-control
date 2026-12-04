@@ -102,7 +102,7 @@ check "last command restores automatic control" last_is "$DYN"
 
 # ---------------------------------------------------------------------------
 new_case sensor-failure 40
-start MAX_CONSECUTIVE_FAILURES=3
+start MAX_CONSECUTIVE_FAILURES=3 FAILURES_BEFORE_AUTOMATIC=1
 check "manual before failure" wait_for 3 count_ge "$MAN" 1
 touch "$FAKE_DIR/fail_sdr"
 check "restores automatic control when sensor is unreadable" wait_for 3 count_ge "$DYN" 2
@@ -112,15 +112,49 @@ rc=$?
 check "exit code is non-zero" [ "$rc" -eq 1 ]
 
 # ---------------------------------------------------------------------------
+new_case tolerates-a-missed-read 40
+start FAILURES_BEFORE_AUTOMATIC=3 MAX_CONSECUTIVE_FAILURES=10
+check "manual before the glitch" wait_for 3 count_ge "$MAN" 1
+touch "$FAKE_DIR/fail_sdr"
+check "first failed read is logged" wait_for 3 grep -q "could not read temperature sensor" "$FAKE_DIR/out"
+rm -f "$FAKE_DIR/fail_sdr"
+sleep 1
+check "one missed read does not restore automatic control" [ "$(count "$DYN")" -eq 1 ]
+check "controller is still running and back to normal" alive
+stop
+
+new_case restores-after-configured-failures 40
+start FAILURES_BEFORE_AUTOMATIC=2 MAX_CONSECUTIVE_FAILURES=50
+check "manual before failures" wait_for 3 count_ge "$MAN" 1
+touch "$FAKE_DIR/fail_sdr"
+check "restores automatic control after 2 failed cycles" wait_for 3 count_ge "$DYN" 2
+check "keeps running (below the exit limit)" alive
+stop
+
+new_case sensor-list-cache 40
+start
+check "cache is built at start" wait_for 3 grep -q "sensor list cached" "$FAKE_DIR/out"
+check "cache file exists" [ -f "$FAKE_DIR/healthy.sdr" ]
+check "reads use the cache (-S)" wait_for 3 grep -q -- "-S $FAKE_DIR/healthy.sdr sdr type temperature" "$FAKE_DIR/argv"
+stop
+
+new_case cache-build-failure-falls-back 40
+touch "$FAKE_DIR/fail_dump"
+start
+check "warns that the cache could not be built" wait_for 3 grep -q "could not cache the sensor list" "$FAKE_DIR/out"
+check "still controls fans with uncached reads" wait_for 3 count_ge "$MAN" 1
+stop
+
+# ---------------------------------------------------------------------------
 new_case error-is-visible 40
 touch "$FAKE_DIR/fail_sdr"
-start MAX_CONSECUTIVE_FAILURES=2
+start MAX_CONSECUTIVE_FAILURES=2 FAILURES_BEFORE_AUTOMATIC=1
 check "exits after failures" wait_for 5 gone
 wait "$PID"
 check "ipmitool's error message is logged" grep -q "ipmitool: Error: Unable to establish IPMI v2" "$FAKE_DIR/out"
 
 new_case missing-sensor 40
-start TEMP_SENSOR_ID=99h MAX_CONSECUTIVE_FAILURES=2
+start TEMP_SENSOR_ID=99h MAX_CONSECUTIVE_FAILURES=2 FAILURES_BEFORE_AUTOMATIC=1
 check "exits when the sensor does not exist" wait_for 5 gone
 wait "$PID"
 check "says which sensor was not found" grep -q "sensor 99h not found" "$FAKE_DIR/out"
@@ -164,6 +198,7 @@ check "missing host is a config error" [ "$(run_cfg IDRAC_USER=u IDRAC_PASSWORD=
 check "low >= high is a config error" [ "$(run_cfg IDRAC_HOST=h IDRAC_USER=u IDRAC_PASSWORD=p TEMP_LOW=50 TEMP_HIGH=50)" -eq 2 ]
 check "fan below 10% is a config error" [ "$(run_cfg IDRAC_HOST=h IDRAC_USER=u IDRAC_PASSWORD=p FAN_PERCENT=5)" -eq 2 ]
 check "password over 20 bytes is a config error" [ "$(run_cfg IDRAC_HOST=h IDRAC_USER=u IDRAC_PASSWORD=123456789012345678901)" -eq 2 ]
+check "automatic-after exceeding the exit limit is a config error" [ "$(run_cfg IDRAC_HOST=h IDRAC_USER=u IDRAC_PASSWORD=p FAILURES_BEFORE_AUTOMATIC=6 MAX_CONSECUTIVE_FAILURES=5)" -eq 2 ]
 check "bad monitoring flag is a config error" [ "$(run_cfg IDRAC_HOST=h IDRAC_USER=u IDRAC_PASSWORD=p MONITORING_ONLY=yes)" -eq 2 ]
 
 echo

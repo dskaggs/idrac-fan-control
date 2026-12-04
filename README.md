@@ -12,8 +12,9 @@ This tool turns off the server's own fan control while it is running, so what it
 
 * **Starts in automatic mode** and never assumes manual mode is already active.
 * **Restores Dell automatic control on SIGTERM and SIGINT, immediately.** The waits between cycles are interruptible, so a container stop does not have to wait out the interval (a plain `sleep` would delay the signal handler and Kubernetes' 30 second grace period could expire first).
-* **Restores automatic control as soon as the temperature sensor cannot be read.**
-* **Exits non-zero after `MAX_CONSECUTIVE_FAILURES` failed cycles** (after trying to restore automatic control), so Docker or Kubernetes restarts it.
+* **Tolerates a missed read, then falls back.** An iDRAC can stall for a minute or more, so one failed read does not hand control back (that would cause an audible burst of fan noise). After `FAILURES_BEFORE_AUTOMATIC` consecutive failed cycles (default 3) it restores Dell automatic control.
+* **Exits non-zero after `MAX_CONSECUTIVE_FAILURES` failed cycles (default 5)** (after trying to restore automatic control), so Docker or Kubernetes restarts it.
+* **Fast reads:** the iDRAC's sensor list is downloaded once and cached locally (`-S`), which makes each read several times faster than re-reading it every time. If the cache cannot be built, reads still work, only slower. A missing sensor ID rebuilds the cache.
 * **Liveness check:** `idrac-fan-control --healthcheck` succeeds only if the control loop completed a cycle recently.
 * **The iDRAC password never appears on a command line.** It is passed to `ipmitool` through the environment (`-E`).
 * **`MONITORING_ONLY=true`** logs what would happen and sends no fan commands. Use it first, to prove the login, network path and sensor reading.
@@ -42,8 +43,10 @@ All settings are environment variables.
 | `FAN_PERCENT` | `20` | Manual fan speed, 10 to 100 |
 | `INTERVAL_SEC` | `60` | Seconds between checks |
 | `INITIAL_DELAY_SEC` | `5` | Seconds to wait after the first automatic-mode command |
-| `IPMI_TIMEOUT_SEC` | `10` | Timeout for each IPMI command |
-| `MAX_CONSECUTIVE_FAILURES` | `5` | Failed cycles before restoring automatic control and exiting |
+| `IPMI_TIMEOUT_SEC` | `30` | Timeout for each IPMI command. iDRAC 7 reads often take 3 to 15 seconds |
+| `SDR_DUMP_TIMEOUT_SEC` | `120` | Timeout for downloading the sensor list (once, at start) |
+| `FAILURES_BEFORE_AUTOMATIC` | `3` | Consecutive failed cycles before restoring Dell automatic control |
+| `MAX_CONSECUTIVE_FAILURES` | `5` | Consecutive failed cycles before restoring automatic control and exiting. Must be at least `FAILURES_BEFORE_AUTOMATIC` |
 | `MONITORING_ONLY` | `false` | `true` to log without changing fans |
 | `HEARTBEAT_LOOPS` | `10` | Log a status line every this many cycles |
 | `HEALTH_FILE` | `/tmp/idrac-fan-control.healthy` | File touched each cycle, used by `--healthcheck` |

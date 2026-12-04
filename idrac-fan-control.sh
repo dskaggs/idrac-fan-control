@@ -10,9 +10,13 @@
 # Safety behaviour:
 #   * Dell automatic control is restored on SIGTERM/SIGINT (waits are
 #     interruptible, so this happens immediately, not after the next sleep).
-#   * If the sensor cannot be read, automatic control is restored at once.
+#   * A missed read is tolerated (an iDRAC can stall for a minute): automatic
+#     control is restored after FAILURES_BEFORE_AUTOMATIC consecutive failed
+#     cycles, not on the first.
 #   * After MAX_CONSECUTIVE_FAILURES failed cycles the script restores automatic
 #     control (if it can) and exits non-zero, so an orchestrator restarts it.
+#   * Sensor reads use a local copy of the iDRAC's sensor list (SDR cache),
+#     which is several times faster than re-reading it on every call.
 #   * Starts in automatic mode and never assumes manual mode is active.
 #   * MONITORING_ONLY=true logs what would happen and sends no fan commands.
 #
@@ -29,12 +33,15 @@ TEMP_LOW="${TEMP_LOW:-45}"
 FAN_PERCENT="${FAN_PERCENT:-20}"
 INTERVAL_SEC="${INTERVAL_SEC:-60}"
 INITIAL_DELAY_SEC="${INITIAL_DELAY_SEC:-5}"
-IPMI_TIMEOUT_SEC="${IPMI_TIMEOUT_SEC:-10}"
+IPMI_TIMEOUT_SEC="${IPMI_TIMEOUT_SEC:-30}"
+SDR_DUMP_TIMEOUT_SEC="${SDR_DUMP_TIMEOUT_SEC:-120}"
+FAILURES_BEFORE_AUTOMATIC="${FAILURES_BEFORE_AUTOMATIC:-3}"
 MAX_CONSECUTIVE_FAILURES="${MAX_CONSECUTIVE_FAILURES:-5}"
 MONITORING_ONLY="${MONITORING_ONLY:-false}"
 HEARTBEAT_LOOPS="${HEARTBEAT_LOOPS:-10}"
 HEALTH_FILE="${HEALTH_FILE:-/tmp/idrac-fan-control.healthy}"
 ERR_FILE="${ERR_FILE:-${HEALTH_FILE}.err}"
+SDR_CACHE="${SDR_CACHE:-${HEALTH_FILE}.sdr}"
 HEALTH_MAX_AGE_SEC="${HEALTH_MAX_AGE_SEC:-$((3 * ${INTERVAL_SEC%.*} + 40))}"
 
 MODE=unknown # unknown | dynamic | manual
@@ -80,8 +87,12 @@ is_uint "$FAN_PERCENT" || die_config "FAN_PERCENT must be a whole number"
 is_num "$INTERVAL_SEC" || die_config "INTERVAL_SEC must be a number"
 is_num "$INITIAL_DELAY_SEC" || die_config "INITIAL_DELAY_SEC must be a number"
 is_uint "$IPMI_TIMEOUT_SEC" || die_config "IPMI_TIMEOUT_SEC must be a whole number"
+is_uint "$SDR_DUMP_TIMEOUT_SEC" || die_config "SDR_DUMP_TIMEOUT_SEC must be a whole number"
+is_uint "$FAILURES_BEFORE_AUTOMATIC" || die_config "FAILURES_BEFORE_AUTOMATIC must be a whole number"
+[ "$FAILURES_BEFORE_AUTOMATIC" -ge 1 ] || die_config "FAILURES_BEFORE_AUTOMATIC must be at least 1"
 is_uint "$MAX_CONSECUTIVE_FAILURES" || die_config "MAX_CONSECUTIVE_FAILURES must be a whole number"
 [ "$MAX_CONSECUTIVE_FAILURES" -ge 1 ] || die_config "MAX_CONSECUTIVE_FAILURES must be at least 1"
+[ "$FAILURES_BEFORE_AUTOMATIC" -le "$MAX_CONSECUTIVE_FAILURES" ] || die_config "FAILURES_BEFORE_AUTOMATIC must not exceed MAX_CONSECUTIVE_FAILURES"
 case "$MONITORING_ONLY" in true | false) ;; *) die_config "MONITORING_ONLY must be true or false" ;; esac
 
 # ipmitool reads the password from IPMI_PASSWORD (-E), so it never appears on a
@@ -89,9 +100,12 @@ case "$MONITORING_ONLY" in true | false) ;; *) die_config "MONITORING_ONLY must 
 export IPMI_PASSWORD="$IDRAC_PASSWORD"
 TIMEOUT_BIN=$(command -v timeout || true)
 
-ipmi() {
+# ipmi_run <timeout-seconds> <ipmitool args...>
+ipmi_run() {
+  local t=$1
+  shift
   if [ -n "$TIMEOUT_BIN" ]; then
-    "$TIMEOUT_BIN" "$IPMI_TIMEOUT_SEC" ipmitool -I lanplus -N "$IPMI_TIMEOUT_SEC" -R 1 -H "$IDRAC_HOST" -U "$IDRAC_USER" -E "$@"
+    "$TIMEOUT_BIN" "$t" ipmitool -I lanplus -N "$IPMI_TIMEOUT_SEC" -R 1 -H "$IDRAC_HOST" -U "$IDRAC_USER" -E "$@"
   else
     ipmitool -I lanplus -N "$IPMI_TIMEOUT_SEC" -R 1 -H "$IDRAC_HOST" -U "$IDRAC_USER" -E "$@"
   fi
@@ -115,7 +129,7 @@ raw() {
     log "monitoring-only: would send raw $*"
     return 0
   fi
-  ipmi raw "$@" >/dev/null 2>"$ERR_FILE" || {
+  ipmi_run "$IPMI_TIMEOUT_SEC" raw "$@" >/dev/null 2>"$ERR_FILE" || {
     note_error
     return 1
   }
@@ -129,13 +143,34 @@ set_speed() {
   raw 0x30 0x30 0x02 0xff "$(printf '0x%02x' "$FAN_PERCENT")"
 }
 
+# Download the iDRAC's sensor list once. Later reads pass it with -S, so
+# ipmitool only has to fetch the sensor values.
+build_sdr_cache() {
+  if ipmi_run "$SDR_DUMP_TIMEOUT_SEC" sdr dump "$SDR_CACHE.tmp" >/dev/null 2>"$ERR_FILE"; then
+    mv "$SDR_CACHE.tmp" "$SDR_CACHE"
+    log "sensor list cached"
+  else
+    rm -f "$SDR_CACHE.tmp"
+    note_error
+    log "WARNING: could not cache the sensor list, reads will be slower"
+    return 1
+  fi
+}
+
 # Print the temperature (whole degrees C) of sensor TEMP_SENSOR_ID.
 read_temp() {
   local out
-  out=$(ipmi sdr type temperature 2>"$ERR_FILE") || {
-    note_error
-    return 1
-  }
+  if [ -f "$SDR_CACHE" ]; then
+    out=$(ipmi_run "$IPMI_TIMEOUT_SEC" -S "$SDR_CACHE" sdr type temperature 2>"$ERR_FILE") || {
+      note_error
+      return 1
+    }
+  else
+    out=$(ipmi_run "$IPMI_TIMEOUT_SEC" sdr type temperature 2>"$ERR_FILE") || {
+      note_error
+      return 1
+    }
+  fi
   printf '%s\n' "$out" | awk -F'|' -v id="$TEMP_SENSOR_ID" '
     {
       gsub(/^[ \t]+|[ \t]+$/, "", $2)
@@ -146,6 +181,7 @@ read_temp() {
     }
     END { exit found ? 0 : 1 }' || {
     log "ipmitool: sensor $TEMP_SENSOR_ID not found or has no reading in 'sdr type temperature' output" >&2
+    rm -f "$SDR_CACHE"
     return 1
   }
 }
@@ -174,9 +210,16 @@ set_dynamic || log "WARNING: could not set automatic fan control at start"
 nap "$INITIAL_DELAY_SEC"
 
 loops=0
+last_cache_attempt=-100
 while true; do
   loops=$((loops + 1))
   OK=1
+
+  # Build (or rebuild) the sensor-list cache; retry at most every 10 cycles.
+  if [ ! -f "$SDR_CACHE" ] && [ $((loops - last_cache_attempt)) -ge 10 ]; then
+    last_cache_attempt=$loops
+    build_sdr_cache || true
+  fi
 
   if T=$(read_temp); then
     if [ "$T" -ge "$TEMP_HIGH" ]; then
@@ -207,15 +250,16 @@ while true; do
     fi
   else
     fail "could not read temperature sensor $TEMP_SENSOR_ID"
-    if [ "$MODE" = manual ]; then
-      set_dynamic || log "WARNING: could not restore automatic control"
-    fi
   fi
 
   if [ "$OK" -eq 1 ]; then
     FAILURES=0
   else
     FAILURES=$((FAILURES + 1))
+    if [ "$FAILURES" -ge "$FAILURES_BEFORE_AUTOMATIC" ] && [ "$MODE" != dynamic ]; then
+      log "WARNING: $FAILURES consecutive failed cycles, restoring Dell automatic control"
+      set_dynamic || log "WARNING: could not restore automatic control"
+    fi
     if [ "$FAILURES" -ge "$MAX_CONSECUTIVE_FAILURES" ]; then
       log "ERROR: $FAILURES consecutive failed cycles, restoring automatic control and exiting"
       set_dynamic || true
