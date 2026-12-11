@@ -90,6 +90,28 @@ check "does not go manual in the band" [ "$(count "$MAN")" -eq 0 ]
 stop
 
 # ---------------------------------------------------------------------------
+# A mode switch that fails (ipmitool timeout) may still have reached the iDRAC,
+# so the real mode is unknown: the controller must send the manual command
+# again once it can, not assume it is still in manual mode. Regression test for
+# fans stuck at Dell automatic burst while the log said mode=manual (2026-12-11).
+new_case failed-switch-is-retried 40
+start MODE_REASSERT_LOOPS=1000 FAILURES_BEFORE_AUTOMATIC=50 MAX_CONSECUTIVE_FAILURES=50
+check "manual before the failed switch" wait_for 3 count_ge "$MAN" 1
+touch "$FAKE_DIR/fail_raw"
+echo 50 >"$FAKE_DIR/temp"
+check "failed switch to automatic is logged" wait_for 3 grep -q "failed to switch to automatic control" "$FAKE_DIR/out"
+echo 44 >"$FAKE_DIR/temp"
+sleep 0.7
+rm -f "$FAKE_DIR/fail_raw"
+check "sends the manual command again after the failure" wait_for 3 count_ge "$MAN" 2
+stop
+
+new_case manual-mode-is-reasserted 40
+start MODE_REASSERT_LOOPS=3
+check "re-sends the manual command periodically" wait_for 5 count_ge "$MAN" 3
+stop
+
+# ---------------------------------------------------------------------------
 new_case sigterm-is-immediate 40
 start INTERVAL_SEC=30
 check "manual before signal" wait_for 3 count_ge "$MAN" 1

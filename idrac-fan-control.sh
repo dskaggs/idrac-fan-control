@@ -37,6 +37,7 @@ IPMI_TIMEOUT_SEC="${IPMI_TIMEOUT_SEC:-30}"
 SDR_DUMP_TIMEOUT_SEC="${SDR_DUMP_TIMEOUT_SEC:-120}"
 FAILURES_BEFORE_AUTOMATIC="${FAILURES_BEFORE_AUTOMATIC:-3}"
 MAX_CONSECUTIVE_FAILURES="${MAX_CONSECUTIVE_FAILURES:-5}"
+MODE_REASSERT_LOOPS="${MODE_REASSERT_LOOPS:-10}"
 MONITORING_ONLY="${MONITORING_ONLY:-false}"
 HEARTBEAT_LOOPS="${HEARTBEAT_LOOPS:-10}"
 HEALTH_FILE="${HEALTH_FILE:-/tmp/idrac-fan-control.healthy}"
@@ -90,6 +91,7 @@ is_uint "$IPMI_TIMEOUT_SEC" || die_config "IPMI_TIMEOUT_SEC must be a whole numb
 is_uint "$SDR_DUMP_TIMEOUT_SEC" || die_config "SDR_DUMP_TIMEOUT_SEC must be a whole number"
 is_uint "$FAILURES_BEFORE_AUTOMATIC" || die_config "FAILURES_BEFORE_AUTOMATIC must be a whole number"
 [ "$FAILURES_BEFORE_AUTOMATIC" -ge 1 ] || die_config "FAILURES_BEFORE_AUTOMATIC must be at least 1"
+is_uint "$MODE_REASSERT_LOOPS" && [ "$MODE_REASSERT_LOOPS" -ge 1 ] || die_config "MODE_REASSERT_LOOPS must be a whole number of at least 1"
 is_uint "$MAX_CONSECUTIVE_FAILURES" || die_config "MAX_CONSECUTIVE_FAILURES must be a whole number"
 [ "$MAX_CONSECUTIVE_FAILURES" -ge 1 ] || die_config "MAX_CONSECUTIVE_FAILURES must be at least 1"
 [ "$FAILURES_BEFORE_AUTOMATIC" -le "$MAX_CONSECUTIVE_FAILURES" ] || die_config "FAILURES_BEFORE_AUTOMATIC must not exceed MAX_CONSECUTIVE_FAILURES"
@@ -135,8 +137,15 @@ raw() {
   }
 }
 
-set_dynamic() { raw 0x30 0x30 0x01 0x01 && MODE=dynamic; }
-set_manual() { raw 0x30 0x30 0x01 0x00 && MODE=manual; }
+# A mode switch that fails (typically an ipmitool timeout) may still have reached
+# the iDRAC, so the real mode is unknown. Record that, so the next cycle sends
+# the command again instead of assuming the old mode is still in effect.
+set_dynamic() {
+  if raw 0x30 0x30 0x01 0x01; then MODE=dynamic; else MODE=unknown; return 1; fi
+}
+set_manual() {
+  if raw 0x30 0x30 0x01 0x00; then MODE=manual; else MODE=unknown; return 1; fi
+}
 set_speed() {
   # Sent every cycle, so stay silent in monitoring-only mode.
   [ "$MONITORING_ONLY" = "true" ] && return 0
@@ -211,6 +220,16 @@ nap "$INITIAL_DELAY_SEC"
 
 loops=0
 last_cache_attempt=-100
+# Keep manual control in force: set the speed every cycle, and re-send the
+# manual-mode command every MODE_REASSERT_LOOPS cycles in case the iDRAC took
+# control back (its speed command is ignored while it is in automatic mode).
+apply_manual() {
+  if [ $((loops % MODE_REASSERT_LOOPS)) -eq 0 ]; then
+    set_manual || { fail "failed to switch to manual control"; return 0; }
+  fi
+  set_speed || fail "failed to set fan speed"
+}
+
 while true; do
   loops=$((loops + 1))
   OK=1
@@ -232,15 +251,12 @@ while true; do
         log "${T}C <= ${TEMP_LOW}C: switching to manual control at ${FAN_PERCENT}%"
         set_manual || fail "failed to switch to manual control"
       fi
-      # Re-apply every cycle in case the iDRAC took control back.
-      if [ "$MODE" = manual ]; then
-        set_speed || fail "failed to set fan speed"
-      fi
+      apply_manual
     else
       # Between the thresholds: keep the current mode. Never leave an unknown
       # mode in place.
       if [ "$MODE" = manual ]; then
-        set_speed || fail "failed to set fan speed"
+        apply_manual
       elif [ "$MODE" = unknown ]; then
         set_dynamic || fail "failed to switch to automatic control"
       fi

@@ -47,6 +47,7 @@ All settings are environment variables.
 | `SDR_DUMP_TIMEOUT_SEC` | `120` | Timeout for downloading the sensor list (once, at start) |
 | `FAILURES_BEFORE_AUTOMATIC` | `3` | Consecutive failed cycles before restoring Dell automatic control |
 | `MAX_CONSECUTIVE_FAILURES` | `5` | Consecutive failed cycles before restoring automatic control and exiting. Must be at least `FAILURES_BEFORE_AUTOMATIC` |
+| `MODE_REASSERT_LOOPS` | `10` | While in manual mode, re-send the manual-mode command every this many cycles, in case the iDRAC took control back. A mode switch that times out is also retried on the next cycle |
 | `MONITORING_ONLY` | `false` | `true` to log without changing fans |
 | `HEARTBEAT_LOOPS` | `10` | Log a status line every this many cycles |
 | `HEALTH_FILE` | `/tmp/idrac-fan-control.healthy` | File touched each cycle, used by `--healthcheck` |
